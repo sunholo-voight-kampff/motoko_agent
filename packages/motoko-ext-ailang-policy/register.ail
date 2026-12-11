@@ -21,7 +21,7 @@ import std/option (Option, Some, None)
 import std/result (Result, Ok, Err)
 import std/string (contains, split, join, toLower, length as str_length, substring)
 import std/process (exec)
-import std/fs (writeFileResult, removeFileResult, mkdirAllResult)
+import std/fs (readFileResult, writeFileResult, removeFileResult, mkdirAllResult)
 import std/bytes (toString)
 import std/crypto (sha256Hex)
 import std/env (getEnvOr)
@@ -174,7 +174,9 @@ func ailang_policy_describe(cfg: Json) -> [ToolSchema] {
 }
 
 func ailang_policy_prompt(ctx: PureCtx) -> PromptPatch {
-  let lane = lane_prompt(cfg_str(ctx.ext_config, "root"), cfg_str(ctx.ext_config, "caps"), cfg_str(ctx.ext_config, "cli"));
+  let p_root = cfg_str(ctx.ext_config, "prompt_root");
+  let shown_root = if p_root != "" then p_root else cfg_str(ctx.ext_config, "root");
+  let lane = lane_prompt(shown_root, cfg_str(ctx.ext_config, "caps"), cfg_str(ctx.ext_config, "cli"));
   let teaching = teaching_section(cfg_str(ctx.ext_config, "teaching"));
   { prepend: if teaching == "" then [lane] else [lane, teaching], append: [] }
 }
@@ -223,8 +225,22 @@ func restricted_summary(policy: string) -> Option[Json] ! {Env, FS, Process} {
   }
 }
 
+pure func cfg_bool_default(cfg: Json, key: string, default_val: bool) -> bool {
+  match get(cfg, key) {
+    None => default_val,
+    Some(j) => match asBool(j) { None => default_val, Some(b) => b }
+  }
+}
+
 export func register_with_config(_cfg: a) -> ExtRegistration ! {Env, FS, Process} {
   let policy = getEnvOr("AILANG_AGENT_POLICY", "");
+  let profile_dir = getEnvOr("MOTOKO_PROFILE_DIR", ".");
+  let ext_cfg = match readFileResult("${profile_dir}/ailang_policy.json") {
+    Err(_) => jo([]),
+    Ok(text) => match decode(text) { Err(_) => jo([]), Ok(j) => j }
+  };
+  let want_teaching = cfg_bool_default(ext_cfg, "teaching", true);
+  let static_root = cfg_bool_default(ext_cfg, "static_root", false);
   match restricted_summary(policy) {
     -- No restricted policy: register nothing. Under extensions.strict the
     -- session refuses to start; without strict the lane is simply absent.
@@ -233,9 +249,10 @@ export func register_with_config(_cfg: a) -> ExtRegistration ! {Env, FS, Process
       config: jo([
         kv("policy", js(policy)),
         kv("root", js(cfg_str(s, "fs_sandbox"))),
+        kv("prompt_root", js(if static_root then "." else cfg_str(s, "fs_sandbox"))),
         kv("caps", js(list_field(s, "caps"))),
         kv("cli", js(list_field(s, "cli"))),
-        kv("teaching", js(teaching_prompt()))
+        kv("teaching", js(if want_teaching then teaching_prompt() else ""))
       ]),
       caps: [
         DescribeTools(ailang_policy_describe),
