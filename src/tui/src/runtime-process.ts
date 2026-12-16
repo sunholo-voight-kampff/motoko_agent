@@ -690,6 +690,10 @@ export function buildChildEnv(
   if (process.env.AILANG_STDLIB_PATH) {
     childEnv.AILANG_STDLIB_PATH = process.env.AILANG_STDLIB_PATH;
   }
+  // Experiment-local (ailang pkgpar pilot): let the runtime child reach a non-default ollama.
+  if (process.env.OLLAMA_HOST) {
+    childEnv.OLLAMA_HOST = process.env.OLLAMA_HOST;
+  }
   // The rig GPU lease, forwarded only when present.
   //
   // A shared local-model box can put an admission gateway in front of ollama

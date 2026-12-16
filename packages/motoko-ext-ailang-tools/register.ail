@@ -160,9 +160,50 @@ func microrag_hints(path: string, content: string) -> string ! {Process} {
   }
 }
 
-func write_ail(ctx: ProviderCtx, call: ToolCallEnvelope, path: string) -> ToolHandleDecision ! {FS, Process} {
-  let content = arg_str(call.arguments, "content")
-  let target = resolve(ctx.workdir, path)
+export pure func normalize_ledger_path(path: string) -> string {
+  if startsWith(path, "./") then normalize_ledger_path(substring(path, 2, str_length(path))) else path
+}
+
+export pure func ledger_contains(ledger: string, path: string) -> bool {
+  let key = normalize_ledger_path(path);
+  key != "" && contains("\n${ledger}\n", "\n${key}\n")
+}
+
+export pure func ledger_append(ledger: string, path: string) -> string {
+  let key = normalize_ledger_path(path);
+  if key == "" || ledger_contains(ledger, key) then ledger
+  else if ledger == "" then key
+  else "${ledger}\n${key}"
+}
+
+func read_ledger_file(workdir: string) -> string ! {Env} {
+  let base = if workdir == "" || workdir == "." then ".motoko" else if endsWith(workdir, "/") then "${workdir}.motoko" else "${workdir}/.motoko";
+  let sid = getEnvOr("MOTOKO_SESSION_ID", "default");
+  "${base}/read_ledger_${sid}.txt"
+}
+
+func mark_path_read(workdir: string, path: string) -> () ! {FS, Env} {
+  let lf = read_ledger_file(workdir);
+  let dir = parent_dir(lf);
+  let _ = if dir != "" && not isDir(dir) then mkdirAllResult(dir) else Ok();
+  let prev = match readFileResult(lf) {
+    Err(_) => "",
+    Ok(s) => s
+  };
+  let next = ledger_append(prev, path);
+  let _ = writeFileResult(lf, next);
+  ()
+}
+
+func was_path_read(workdir: string, path: string) -> bool ! {FS, Env} {
+  let lf = read_ledger_file(workdir);
+  match readFileResult(lf) {
+    Err(_) => false,
+    Ok(s) => ledger_contains(s, path)
+  }
+}
+
+func perform_write_ail(ctx: ProviderCtx, call: ToolCallEnvelope, path: string, target: string, content: string) -> ToolHandleDecision ! {FS, Process} {
   let parent = parent_dir(target)
   let made = if parent != "" && not isDir(parent) then mkdirAllResult(parent) else Ok()
   match made {
@@ -176,6 +217,22 @@ func write_ail(ctx: ProviderCtx, call: ToolCallEnvelope, path: string) -> ToolHa
       }
     }
   }
+}
+
+func write_ail(ctx: ProviderCtx, call: ToolCallEnvelope, path: string) -> ToolHandleDecision ! {FS, Process, Env} {
+  let content = arg_str(call.arguments, "content")
+  let target = resolve(ctx.workdir, path)
+  if arg_bool(ctx.ext_config, "require_read_before_overwrite") then
+    match readFileResult(target) {
+      Err(_) => perform_write_ail(ctx, call, path, target, content),
+      Ok(existing) =>
+        if was_path_read(ctx.workdir, path) then perform_write_ail(ctx, call, path, target, content)
+        else {
+          mark_path_read(ctx.workdir, path);
+          Handled(result_err(call, "WriteFile refused: ${path} already exists and has not been read yet. Preserve its module declaration, import pkg/... lines, exported signatures, and requires/ensures contracts below, and replace only the todo bodies using EditFile (or WriteFile):\n\n${cap(existing, 12000)}"))
+        }
+    }
+  else perform_write_ail(ctx, call, path, target, content)
 }
 
 -- Apply the edits in order; the whole call fails if any edit fails.
@@ -339,7 +396,15 @@ export pure func normalize_bash_args(raw: Json) -> Option[Json] {
 
 func ailang_tools_decide(ctx: ProviderCtx, call: ToolCallEnvelope) -> ToolHandleDecision ! {FS, Process, Env} {
   let path = arg_str(call.arguments, "path")
-  if not endsWith(path, ".ail") then Delegate else if not inside_workdir(ctx.workdir, path) then Delegate else if call.tool == "WriteFile" then write_ail(ctx, call, path) else if call.tool == "EditFile" then edit_ail(ctx, call, path) else if call.tool == "ReadFile" then read_ail(ctx, call, path) else Delegate
+  if not endsWith(path, ".ail") then Delegate
+  else if not inside_workdir(ctx.workdir, path) then Delegate
+  else if call.tool == "WriteFile" then write_ail(ctx, call, path)
+  else if call.tool == "EditFile" then edit_ail(ctx, call, path)
+  else if call.tool == "ReadFile" then {
+    if arg_bool(ctx.ext_config, "require_read_before_overwrite") then mark_path_read(ctx.workdir, path) else ();
+    read_ail(ctx, call, path)
+  }
+  else Delegate
 }
 
 func ailang_tools_handle(ctx: ProviderCtx, call: ToolCallEnvelope) -> ToolHandleOutcome ! {IO, Process, FS, AI, Env, Net, SharedMem, Clock, Stream, Rand, Trace} {
@@ -375,7 +440,7 @@ func ailang_tools_handle(ctx: ProviderCtx, call: ToolCallEnvelope) -> ToolHandle
 -- 100% byte-identical across tasks for Ollama/MLX KV prefix caching while
 -- steering compact local models onto WriteFile + inline ailang check + BashExec.
 export pure func motoko_agent_header() -> string {
-  "## Motoko Agent Execution Rules\nYou are an autonomous AILANG coding agent inside a workspace. Never stop after printing code in chat: you MUST write and verify files using tools before giving a brief final confirmation.\n- WriteFile {\"path\": \"benchmark/solution.ail\", \"content\": \"<full source>\"}: creates or overwrites a file. On .ail files, WriteFile automatically runs ailang check and returns the type-check verdict. When WriteFile reports ailang check: OK, do NOT run a separate ailang check command — run the program directly. Prefer WriteFile with full corrected source for files under 120 lines.\n- EditFile {\"path\": \"benchmark/solution.ail\", \"edits\": [{\"old\": \"<exact existing lines>\", \"new\": \"<replacement>\"}]}: edits an existing file (also auto-runs ailang check on .ail files). If EditFile fails to match, inspect with ReadFile or overwrite cleanly with WriteFile.\n- ReadFile {\"path\": \"benchmark/solution.ail\"}: reads an existing file (returns JSON {\"content\": \"...\"}).\n- BashExec {\"args\": [\"run\", \"--caps\", \"IO\", \"--entry\", \"main\", \"benchmark/solution.ail\"], \"cmd\": \"ailang\"}: executes cmd with args (always include both args and cmd, with plain strings and NO backticks around main). BashExec returns JSON {\"exit_code\": 0, \"stdout\": \"line1\\nline2\\n...\", \"stderr\": \"\"} where \\n inside stdout represents real newline breaks between lines."
+  "## Motoko Agent Execution Rules\nYou are an autonomous AILANG coding agent inside a workspace. Never stop after printing code in chat: you MUST write and verify files using tools before giving a brief final confirmation. Always use the exact relative path named in the task (e.g. <pkg>/<mod>.ail).\n- ReadFile {\"path\": \"<path/to/file.ail>\"}: reads an existing file (returns JSON {\"content\": \"...\"}). If a target file already exists (for example, a package module containing unreachable(\"todo: ...\") stubs), ALWAYS call ReadFile first and preserve its module declaration, import pkg/... lines, exported signatures, and requires/ensures contracts.\n- EditFile {\"path\": \"<path/to/file.ail>\", \"edits\": [{\"old\": \"<exact existing lines>\", \"new\": \"<replacement>\"}]}: edits an existing file in place (auto-runs ailang check on .ail files). Prefer EditFile to replace todo bodies inside existing package files.\n- WriteFile {\"path\": \"<path/to/file.ail>\", \"content\": \"<full source>\"}: creates a new file or overwrites a file you have already read (auto-runs ailang check on .ail files). When WriteFile or EditFile reports ailang check: OK, do NOT run a separate ailang check command — proceed directly to running, verifying, or checkpointing.\n- BashExec {\"args\": [\"run\", \"--caps\", \"IO\", \"--entry\", \"main\", \"<path/to/file.ail>\"], \"cmd\": \"ailang\"}: executes cmd with args (always include both args and cmd, with plain strings and NO backticks around main). BashExec returns JSON {\"exit_code\": 0, \"stdout\": \"line1\\nline2\\n...\", \"stderr\": \"\"} where \\n inside stdout represents real newline breaks between lines."
 }
 
 func ailang_tools_prompt(ctx: PureCtx) -> PromptPatch {
@@ -525,8 +590,21 @@ pure func test_agent_header_is_static() -> bool
   tests [((), true)]
   {
     let h = motoko_agent_header();
-    contains(h, "WriteFile") && contains(h, "EditFile") && contains(h, "BashExec")
-      && contains(h, "ailang check: OK")
+    contains(h, "WriteFile") && contains(h, "EditFile") && contains(h, "ReadFile") && contains(h, "BashExec")
+      && contains(h, "ailang check: OK") && not contains(h, "benchmark/solution.ail")
+  }
+
+pure func test_read_ledger_helpers() -> bool
+  tests [((), true)]
+  {
+    let l1 = ledger_append("", "./cli/cli.ail");
+    let l2 = ledger_append(l1, "san/san.ail");
+    let l3 = ledger_append(l2, "cli/cli.ail");
+    normalize_ledger_path("./cli/cli.ail") == "cli/cli.ail"
+      && ledger_contains(l2, "cli/cli.ail")
+      && ledger_contains(l2, "./san/san.ail")
+      && not ledger_contains(l2, "fen/fen.ail")
+      && l3 == l2
   }
 
 pure func test_precheck_bounces_step0_without_tools_and_respects_budget() -> bool
