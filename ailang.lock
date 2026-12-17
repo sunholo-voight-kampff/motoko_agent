@@ -1,6 +1,6 @@
 {
   "ailang_version": "v1.0.2-5-g420faf56c",
-  "generated_at": "2026-12-17T09:52:16.504572Z",
+  "generated_at": "2026-12-17T10:08:30.717404Z",
   "generator": "ailang lock v1.0.2-5-g420faf56c",
   "packages": [
     {
@@ -131,6 +131,32 @@
       "path": "packages/motoko-ext-ailang-docs",
       "source": "path",
       "version": "0.1.4"
+    },
+    {
+      "ailang": ">=0.17.0",
+      "content_hash": "sha256:32db4c2e5c95821aac57849919b660a6cdee3f56b8d3f6c23bb5226763787765",
+      "effects": [
+        "AI",
+        "Clock",
+        "Env",
+        "FS",
+        "IO",
+        "Net",
+        "Process",
+        "Rand",
+        "SharedMem",
+        "Stream",
+        "Trace"
+      ],
+      "exports": [
+        "sunholo/motoko_ext_ailang_policy/lane",
+        "sunholo/motoko_ext_ailang_policy/register"
+      ],
+      "interface_hash": "sha256:eed19c1c2c12b7a7fc5fe431a7205b939c1624a01d1b334b22bf4bca47cdf55f",
+      "name": "sunholo/motoko_ext_ailang_policy",
+      "path": "packages/motoko-ext-ailang-policy",
+      "source": "path",
+      "version": "0.1.0"
     },
     {
       "ailang": ">=0.17.0",

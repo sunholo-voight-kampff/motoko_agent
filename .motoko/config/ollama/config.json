@@ -1,5 +1,6 @@
 {
   "agent": {
+    "context_limit": 262144,
     "model": "ollama/qwen3.5:35b-a3b-mxfp8",
     "workdir": ".",
     "max_steps": 50,
@@ -32,7 +33,7 @@
   },
   "extensions": {
     "order": ["compaction_ai", "context_mode"],
-    "strict": false
+    "strict": true
   },
   "verification": {}
 }
