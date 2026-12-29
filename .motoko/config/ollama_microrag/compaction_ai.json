@@ -1,5 +1,5 @@
 {
-  "model": "ollama/qwen3.8:27b-mxfp8",
+  "model": "ollama/qwen4:35b-a3b-dflash2-nvfp4",
   "threshold_pct": 50,
   "keep_recent": 6
 }
