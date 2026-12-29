@@ -1,6 +1,6 @@
 {
   "agent": {
-    "context_limit": 262144,
+    "context_limit": 131072,
     "model": "ollama/qwen4:35b-a3b-dflash2-nvfp4",
     "workdir": ".",
     "max_steps": 120,
