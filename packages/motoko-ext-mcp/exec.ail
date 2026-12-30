@@ -2,6 +2,7 @@ module sunholo/motoko_ext_mcp/exec
 
 import std/bytes (toString)
 import std/json (Json, decode, encode, jo, kv, js, get, asString)
+import std/list (any)
 import std/option (Option, Some, None)
 import std/process (exec, ProcessError)
 import std/result (Result, Ok, Err)
@@ -111,6 +112,26 @@ func looks_like_missing_node(stderr: string, exit_code: int) -> bool {
   exit_code == 127 && (contains(s, "node") && contains(s, "not found") || contains(s, "command not found"))
 }
 
+-- The server may ignore the tools query parameter. Check the resolved
+-- wire name locally, preserving the unfiltered default for an empty list.
+pure func tool_allowed(names: [string], name: string) -> bool
+  tests [
+    (([], "search"), true),
+    ((["search", "fetch"], "fetch"), true),
+    ((["search"], "Search"), false),
+    ((["search"], "search_all"), false),
+    ((["search"], "search,fetch"), false),
+    ((["search"], " search "), false),
+    (([], "  "), false),
+    (([""], ""), false)
+  ]
+  {
+    trim(name) != "" && match names {
+      [] => true,
+      _ => any(\candidate. candidate == name, names)
+    }
+  }
+
 func with_tools_filter(args: [string], cfg: McpServerConfig) -> [string] {
   let tools_csv = join(",", cfg.tool_filter);
   if tools_csv == "" then args
@@ -163,7 +184,10 @@ func bridge_unavailable_envelope(id: string, tool: string, msg: string) -> ToolR
 -- node process — only the script PATH stops being workdir-relative.
 -- New effects: + FS (assetPath needs FS to stat the bundled file).
 export func run_mcp_tool(id: string, canonical: string, workdir: string, cfg: McpServerConfig, mcp_tool_name: string, args: Json) -> Option[ToolResultEnvelope] ! {Process, FS} {
-  match bridge_path() {
+  -- None means Delegate to callers. A denied call must stay handled.
+  if not tool_allowed(cfg.tool_filter, mcp_tool_name) then
+    Some(error_envelope(id, canonical, "MCP tool denied by tool_filter"))
+  else match bridge_path() {
     Err(msg) => Some(bridge_unavailable_envelope(id, canonical, msg)),
     Ok(bridge_script) => {
       let argv = bridge_args(bridge_script, cfg, mcp_tool_name, encode(args));
