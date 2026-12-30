@@ -14,25 +14,67 @@ function printJson(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
 }
 
-function extractSseOrPlainJson(text) {
-  const raw = String(text ?? '').trim();
-  if (!raw) return { error: 'empty response body' };
+function parseJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('invalid JSON response');
+  }
+}
 
-  const lines = raw.split(/\r?\n/);
-  let candidate = raw;
-  for (const line of lines) {
-    const t = line.trim();
-    if (t.startsWith('data:')) {
-      candidate = t.slice(5).trim();
-      break;
+function matchesRequest(message, id) {
+  return message?.id === id && !Object.hasOwn(message, 'method')
+    && (Object.hasOwn(message, 'result') !== Object.hasOwn(message, 'error'));
+}
+
+// SSE dispatches on a blank line. Keep partial lines and UTF-8 characters
+// across chunks, including a CRLF split between two reads.
+async function* eventData(stream) {
+  let partial = '';
+  let skipLF = false;
+  let data = [];
+  for await (const chunk of stream) {
+    const text = skipLF && chunk.startsWith('\n') ? chunk.slice(1) : chunk;
+    skipLF = chunk.endsWith('\r');
+    const lines = text.split(/\r\n|\r|\n/);
+    lines[0] = partial + lines[0];
+    partial = lines.pop();
+    for (const line of lines) {
+      if (line === '') {
+        if (data.length) yield data.join('\n');
+        data = [];
+      } else if (line === 'data' || line.startsWith('data:')) {
+        data.push(line.slice(5).replace(/^ /, ''));
+      }
     }
   }
+  // Some servers close after the last data line without a blank line.
+  if (partial.startsWith('data:')) data.push(partial.slice(5));
+  if (data.length) yield data.join('\n');
+}
 
-  try {
-    return { value: JSON.parse(candidate) };
-  } catch {
-    return { error: `invalid JSON response: ${candidate.slice(0, 200)}` };
+async function* responseData(response) {
+  const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  if (type === 'text/event-stream' && response.body) {
+    yield* eventData(response.body.pipeThrough(new TextDecoderStream()));
+    return;
   }
+
+  const raw = (await response.text()).trim();
+  if (!raw) throw new Error('empty response body');
+  // Keep accepting finite SSE responses from servers missing the MIME type.
+  if (/^data:/m.test(raw)) yield* eventData([raw]);
+  else yield raw;
+}
+
+async function readReply(response, id) {
+  // Returning closes the iterator and cancels the outstanding body read.
+  for await (const data of responseData(response)) {
+    if (!data.trim()) continue;
+    const message = parseJson(data);
+    if (matchesRequest(message, id)) return message;
+  }
+  throw new Error('no matching JSON-RPC response');
 }
 
 function mcpErrorToString(err) {
@@ -186,23 +228,16 @@ async function main() {
       signal: controller.signal,
     });
 
-    const rawText = await response.text();
-
     if (!response.ok) {
+      const rawText = await response.text();
       const snippet = rawText.trim().slice(0, 240);
       const suffix = snippet ? `: ${snippet}` : '';
       printJson({ error: `HTTP ${response.status} ${response.statusText}${suffix}` });
       return;
     }
 
-    const parsed = extractSseOrPlainJson(rawText);
-    if (parsed.error) {
-      printJson({ error: parsed.error });
-      return;
-    }
-
-    const payload = parsed.value;
-    if (payload?.error) {
+    const payload = await readReply(response, body.id);
+    if (Object.hasOwn(payload, 'error')) {
       printJson({ error: mcpErrorToString(payload.error) });
       return;
     }
