@@ -1,6 +1,7 @@
 module sunholo/motoko_ext_mcp/compress
 
-import std/string (trim, split, join, replace, contains)
+import std/list (reverse)
+import std/string (trim, split, join, replace, repeat)
 
 func normalize_newlines(text: string) -> string {
   replace(replace(text, "\r\n", "\n"), "\r", "\n")
@@ -19,35 +20,29 @@ func collapse_spaces(text: string) -> string {
   if next == text then text else collapse_spaces(next)
 }
 
-func trim_non_empty_lines(lines: [string]) -> [string] {
-  match lines {
-    [] => [],
-    x :: rest => {
-      let t = trim(x);
-      if t == "" then trim_non_empty_lines(rest)
-      else t :: trim_non_empty_lines(rest)
-    }
-  }
+-- The first line of a run is already in the output. Delay its copies
+-- until the run ends, since the fourth copy changes how we render it.
+func run_tail(line: string, count: int) -> string {
+  if count >= 4 then "\n(repeated ${show(count)}x)"
+  else if count == 3 then "\n${line}\n${line}"
+  else if count == 2 then "\n${line}"
+  else ""
 }
 
-func count_same_prefix(lines: [string], value: string, n: int) -> { count: int, rest: [string] } {
+-- Keep one extra character to distinguish an exact fit from truncation.
+-- Once the committed prefix overflows, later lines cannot change it.
+func compact_lines(lines: [string], prev: string, count: int, remaining: int, chunks: [string]) -> string {
   match lines {
-    [] => { count: n, rest: [] },
-    x :: rest =>
-      if x == value then count_same_prefix(rest, value, n + 1)
-      else { count: n, rest: lines }
-  }
-}
-
-func collapse_repeated_lines(lines: [string]) -> [string] {
-  match lines {
-    [] => [],
+    [] => join("", reverse(run_tail(prev, count) :: chunks)),
     x :: rest => {
-      let grouped = count_same_prefix(rest, x, 1);
-      if grouped.count >= 4 then {
-        [x, "(repeated ${show(grouped.count)}x)"] ++ collapse_repeated_lines(grouped.rest)
-      } else {
-        [x] ++ collapse_repeated_lines(rest)
+      let line = trim(x);
+      if line == "" then compact_lines(rest, prev, count, remaining, chunks)
+      else if line == prev then compact_lines(rest, prev, count + 1, remaining, chunks)
+      else {
+        let chunk = if count == 0 then line else "${run_tail(prev, count)}\n${line}";
+        let size = _str_len(chunk);
+        if size > remaining then join("", reverse(_str_slice(chunk, 0, remaining + 1) :: chunks))
+        else compact_lines(rest, line, 1, remaining - size, chunk :: chunks)
       }
     }
   }
@@ -68,7 +63,32 @@ func truncate_with_suffix(text: string, max_chars: int) -> string
 export func compress_output(text: string, max_chars: int) -> string
   requires { max_chars >= 0 }
   {
-    let clean = collapse_spaces(strip_ansi_escape_char(normalize_newlines(text)));
-    let compact = join("\n", collapse_repeated_lines(trim_non_empty_lines(split(clean, "\n"))));
-    truncate_with_suffix(compact, max_chars)
+    if max_chars == 0 then "" else {
+      let clean = collapse_spaces(strip_ansi_escape_char(normalize_newlines(text)));
+      let compact = compact_lines(split(clean, "\n"), "", 0, max_chars, []);
+      truncate_with_suffix(compact, max_chars)
+    }
+  }
+
+-- More lines than the interpreter's default recursion limit.
+func large_response() -> bool
+  tests [((), true)]
+  {
+    compress_output(repeat("a\nb\n", 8192), 3) == "a\nb"
+    && compress_output(repeat("a\nb\n", 6000), 24000) == trim(repeat("a\nb\n", 6000))
+    && compress_output(repeat("x\n", 12000), 50) == "x\n(repeated 12000x)"
+  }
+
+func compact_example(text: string, limit: int) -> string
+  tests [
+    (("a\nb", 0), ""),
+    (("  a  b\r\n\r a b \nc\nc\nc", 100), "a b\na b\nc\nc\nc"),
+    (("x\nx\n \nx\nx\ny", 100), "x\n(repeated 4x)\ny"),
+    (("x\nx\nx\nx", 5), "x\n(re"),
+    (("abcdefghijklmnopqrstuvwxy\n ", 25), "abcdefghijklmnopqrstuvwxy"),
+    (("abcdefghijklmnopqrstuvwxy\nz", 25), "a\n... (truncated)"),
+    (("αβ\nγδ", 4), "αβ\nγ")
+  ]
+  {
+    compress_output(text, limit)
   }
