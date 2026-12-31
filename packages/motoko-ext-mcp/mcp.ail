@@ -71,6 +71,15 @@ pure func parse_json_tool_mappings(j: Json, key: string) -> [McpToolMapping] {
   }
 }
 
+-- Only omission selects the default. Preserve invalid types as an empty
+-- transport so they remain invalid across the registration config round trip.
+pure func parse_transport(j: Json) -> string {
+  match get(j, "transport") {
+    None => "stdio",
+    Some(v) => match asString(v) { Some(s) => s, None => "" }
+  }
+}
+
 pure func parse_server(j: Json) -> McpServerDef {
   {
     name:             jstr(j, "name",      ""),
@@ -79,7 +88,7 @@ pure func parse_server(j: Json) -> McpServerDef {
     tool_mappings:    parse_json_tool_mappings(j, "tool_mappings"),
     timeout_ms:       jint(j, "timeout_ms",       30000),
     max_output_chars: jint(j, "max_output_chars",  8000),
-    transport:        jstr(j, "transport", "stdio")
+    transport:        parse_transport(j)
   }
 }
 
@@ -196,8 +205,9 @@ export func mcp_decide(ext_config: Json, call: ToolCallEnvelope) -> ToolHandleDe
     Some(s) =>
       if s.transport == "mcp-http" then
         Handled(mcp_error_envelope(call, "mcp-http transport requires AILANG M-SERVE-API-LIVE-TOOL-REGISTRY (not yet available)"))
+      else if s.transport == "stdio" then Delegate
       else
-        Delegate
+        Handled(mcp_error_envelope(call, "Invalid or unsupported MCP transport in mcp.json"))
   }
 }
 
@@ -276,4 +286,41 @@ pure func config_channel_round_trips() -> bool
           && match again.servers { [] => false, s :: _ => s.timeout_ms == 5000 && s.max_output_chars == 8000 && s.transport == "mcp-http" }
       }
     }
+  }
+
+-- Exercise the same config round trip as registration and dispatch.
+func transport_decision(value: string, tool: string) -> ToolHandleDecision {
+  let mapping = jo([kv("canonical", js("WorldRead")), kv("mcp_name", js("read")),
+                    kv("aliases", ja([js("world_read")]))]);
+  let fields = [kv("tool_mappings", ja([mapping]))];
+  let def = if value == "omitted" then jo(fields)
+            else match decode(value) {
+              Ok(v) => jo(kv("transport", v) :: fields),
+              Err(_) => jo(fields)
+            };
+  let cfg = parse_mcp_config(jo([kv("servers", ja([def]))]));
+  mcp_decide(mcp_config_json(cfg), { id: "call-1", tool: tool, arguments: jo([]) })
+}
+
+func invalid_transport_blocks_fallback(value: string) -> bool
+  tests [
+    ("\"stido\"", true), ("\"\"", true), ("null", true), ("false", true), ("{}", true)
+  ]
+  {
+    match transport_decision(value, "world_read") {
+      Delegate => false,
+      Handled(r) => r.tool_call_id == "call-1" && r.tool == "world_read"
+        && r.exit_code == 1 && r.stdout == "" && r.stderr != ""
+    }
+  }
+
+func transport_delegates(value: string, tool: string) -> bool
+  tests [
+    (("omitted", "WorldRead"), true),
+    (("\"stdio\"", "world_read"), true),
+    (("\"mcp-http\"", "WorldRead"), false),
+    (("\"unknown\"", "unrelated"), true)
+  ]
+  {
+    match transport_decision(value, tool) { Delegate => true, Handled(_) => false }
   }
