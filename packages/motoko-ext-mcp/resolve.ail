@@ -21,18 +21,24 @@ func mapping_matches(raw_norm: string, m: McpToolMapping) -> bool {
   normalize(m.canonical) == raw_norm || alias_matches(raw_norm, m.aliases)
 }
 
-func resolve_rec(raw_norm: string, mappings: [McpToolMapping]) -> Option[McpToolMapping] {
+-- Count matches per mapping, so an alias repeating its own canonical name
+-- is harmless. A second matching mapping makes the route ambiguous.
+func resolve_rec(raw_norm: string, mappings: [McpToolMapping], found: Option[McpToolMapping]) -> Option[McpToolMapping] {
   match mappings {
-    [] => None,
+    [] => found,
     m :: rest =>
-      if mapping_matches(raw_norm, m) then Some(m)
-      else resolve_rec(raw_norm, rest)
+      if mapping_matches(raw_norm, m) then
+        match found {
+          Some(_) => None,
+          None => resolve_rec(raw_norm, rest, Some(m))
+        }
+      else resolve_rec(raw_norm, rest, found)
   }
 }
 
 export func resolve_tool(raw: string, mappings: [McpToolMapping]) -> Option[McpToolMapping] {
   let raw_norm = normalize(raw);
-  if raw_norm == "" then None else resolve_rec(raw_norm, mappings)
+  if raw_norm == "" then None else resolve_rec(raw_norm, mappings, None)
 }
 
 export func all_tool_names(mappings: [McpToolMapping]) -> [string] {
@@ -99,4 +105,36 @@ func all_names_flattens_canonical_then_aliases() -> bool
       "GenericSearch", "generic_search", "generic.search",
       "GenericDeepSearch", "generic_deep_search", "generic.deep_search"
     ])
+  }
+
+func is_unresolved(name: string, mappings: [McpToolMapping]) -> bool {
+  match resolve_tool(name, mappings) {
+    None => true,
+    Some(_) => false
+  }
+}
+
+func resolve_rejects_colliding_names(name: string) -> bool
+  tests [
+    ("Search", true),
+    ("fetch", true),
+    ("LOOKUP", true),
+    ("shared", true)
+  ]
+  {
+    let a = {canonical: "Search", mcp_name: "search", aliases: ["Lookup", "shared"]};
+    let b = {canonical: " search ", mcp_name: "other", aliases: [" FETCH ", " lookup ", "shared"]};
+    let c = {canonical: "Fetch", mcp_name: "fetch", aliases: ["shared"]};
+    is_unresolved(name, [a, b, c]) && is_unresolved(name, [c, b, a])
+  }
+
+func resolve_unique_name_despite_other_collisions() -> bool
+  tests [((), true)]
+  {
+    let a = {canonical: "Search", mcp_name: "search", aliases: ["lookup"]};
+    let b = {canonical: "Fetch", mcp_name: "fetch", aliases: ["lookup", " FETCH "]};
+    match resolve_tool("fetch", [a, b]) {
+      Some(m) => m.mcp_name == "fetch",
+      None => false
+    }
   }
