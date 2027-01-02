@@ -140,6 +140,20 @@ For scripted runs, call the launcher directly:
 WORKDIR=/path/to/repo ./scripts/run-agent.sh                        # operate on another repo
 ```
 
+### Probe ACP initialization
+
+Run `./scripts/run-agent.sh --acp` on its own for an experimental ACP v1
+handshake. After installing the TUI dependencies, try this from the repo root.
+
+```bash
+printf '%s\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}' | ./scripts/run-agent.sh --acp
+```
+
+The process reads one newline-terminated JSON-RPC message per line (up to
+1 MiB) until EOF and reserves stdout for replies. Only `initialize` is
+implemented. Session and prompt requests return `-32601` without starting
+the runtime, calling a model or executing tools.
+
 ### How it works
 
 1. The TUI starts an environment server and spawns the AILANG runtime as a child process
