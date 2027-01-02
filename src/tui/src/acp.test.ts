@@ -61,3 +61,38 @@ test("ACP rejects mixed modes before writing anything to stdout", () => {
   expect(result.stdout.length).toBe(0);
   expect(result.stderr.toString()).toContain("--acp must be used alone");
 });
+
+test("ACP validates client identity and tool capabilities and accepts extensions after errors", async () => {
+  const invalid = [
+    { clientInfo: [] },
+    { clientInfo: { name: "world" } },
+    { clientInfo: { name: 1, version: "1" } },
+    { clientInfo: { name: "world", version: "1", title: false } },
+    { clientCapabilities: { terminal: "false" } },
+    { clientCapabilities: { fs: null } },
+    { clientCapabilities: { fs: { readTextFile: 1 } } },
+    { clientCapabilities: { fs: { writeTextFile: "true" } } },
+    { clientCapabilities: { fs: { _meta: [] } } },
+    { _meta: "invalid" },
+  ];
+  const valid = {
+    clientInfo: { name: "world", version: "1", title: null },
+    clientCapabilities: {
+      terminal: false, fs: { readTextFile: true, writeTextFile: false },
+      futureCapability: { enabled: true },
+    },
+    _meta: { "world/trace": "abc" },
+  };
+  const input = [...invalid, valid].map((fields, id) =>
+    JSON.stringify({ ...init, id, params: { ...init.params, ...fields } }) + "\n"
+  ).join("");
+  const child = Bun.spawn(command, { stdin: new Blob([input]), stdout: "pipe" });
+  const output = await new Response(child.stdout).text();
+  expect(await child.exited).toBe(0);
+  expect(output.trimEnd().split("\n").map(line => JSON.parse(line))).toEqual([
+    ...invalid.map((_, id) => ({
+      jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid params" },
+    })),
+    { ...handshake, id: invalid.length },
+  ]);
+});
