@@ -6,7 +6,7 @@ import pkg/sunholo/motoko_ext_abi/types (
   ToolCallEnvelope, ToolHandleDecision, ToolResultEnvelope, Handled, Delegate
 )
 import pkg/sunholo/motoko_ext_mcp/types (McpServerConfig, McpToolMapping)
-import pkg/sunholo/motoko_ext_mcp/resolve (resolve_tool)
+import pkg/sunholo/motoko_ext_mcp/resolve (resolve_route, Unmapped, UniqueMapping, AmbiguousMapping)
 import pkg/sunholo/motoko_ext_mcp/exec (run_mcp_tool)
 
 -- Delegate permits other providers and ultimately native dispatch. Once a
@@ -25,10 +25,28 @@ pure func mapped_result(id: string, canonical: string, result: Option[ToolResult
   }
 }
 
+type DispatchPlan = Invoke(McpToolMapping) | ReturnDecision(ToolHandleDecision)
+
+-- Only a genuine miss may fall through to another provider or native dispatch.
+pure func plan_dispatch(call: ToolCallEnvelope, mappings: [McpToolMapping]) -> DispatchPlan {
+  match resolve_route(call.tool, mappings) {
+    Unmapped => ReturnDecision(Delegate),
+    UniqueMapping(m) => Invoke(m),
+    AmbiguousMapping => ReturnDecision(Handled({
+      tool_call_id: call.id,
+      tool: call.tool,
+      stdout: "",
+      stderr: "Ambiguous MCP tool mapping.",
+      exit_code: 1,
+      metadata: jo([kv("error", jb(true))])
+    }))
+  }
+}
+
 export func dispatch_mapped_tool(cfg: McpServerConfig, mappings: [McpToolMapping], workdir: string, call: ToolCallEnvelope) -> ToolHandleDecision ! {Process, FS} {
-  match resolve_tool(call.tool, mappings) {
-    None => Delegate,
-    Some(m) => mapped_result(call.id, m.canonical,
+  match plan_dispatch(call, mappings) {
+    ReturnDecision(d) => d,
+    Invoke(m) => mapped_result(call.id, m.canonical,
       run_mcp_tool(call.id, m.canonical, workdir, cfg, m.mcp_name, call.arguments))
   }
 }
@@ -51,5 +69,30 @@ pure func bridge_result_is_preserved(code: int) -> bool
     match mapped_result("call-2", "WorldRead", Some(result)) {
       Delegate => false,
       Handled(r) => r.exit_code == code && r.stdout == "output" && r.stderr == "diagnostic"
+    }
+  }
+
+-- Neither a collision nor a miss should start the bridge.
+pure func dispatch_plan_for_tool(name: string) -> string
+  tests [
+    ("Read", "blocked"),
+    ("  READ  ", "blocked"),
+    ("lookup", "blocked"),
+    ("unrelated", "delegate"),
+    ("Fetch", "second")
+  ]
+  {
+    let mappings = [
+      {canonical: "Read", mcp_name: "first", aliases: ["Lookup"]},
+      {canonical: "Fetch", mcp_name: "second", aliases: [" read ", "LOOKUP"]}
+    ];
+    let call = {id: "call-3", tool: name, arguments: jo([])};
+    match plan_dispatch(call, mappings) {
+      Invoke(m) => m.mcp_name,
+      ReturnDecision(Delegate) => "delegate",
+      ReturnDecision(Handled(r)) =>
+        if r.tool_call_id == call.id && r.tool == name && r.exit_code == 1
+          && r.stdout == "" && r.stderr == "Ambiguous MCP tool mapping."
+        then "blocked" else "unexpected result"
     }
   }
