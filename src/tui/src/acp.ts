@@ -11,6 +11,27 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isAcpObject(value: unknown): value is Record<string, unknown> {
+  return isObject(value) && (value._meta == null || isObject(value._meta));
+}
+
+// Check known v1 fields without rejecting future client extensions.
+function validClientInfo(info: unknown): boolean {
+  return info == null || (isAcpObject(info) &&
+    typeof info.name === "string" && typeof info.version === "string" &&
+    (info.title == null || typeof info.title === "string"));
+}
+
+function validClientCapabilities(caps: unknown): boolean {
+  if (caps === undefined) return true;
+  if (!isAcpObject(caps)) return false;
+  const { terminal, fs } = caps;
+  if (terminal !== undefined && typeof terminal !== "boolean") return false;
+  return fs === undefined || (isAcpObject(fs) &&
+    (fs.readTextFile === undefined || typeof fs.readTextFile === "boolean") &&
+    (fs.writeTextFile === undefined || typeof fs.writeTextFile === "boolean"));
+}
+
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 function reply(line: Uint8Array) {
@@ -34,9 +55,9 @@ function reply(line: Uint8Array) {
   }
   if (id === undefined) return; // Notification
   if (method !== "initialize") return failure(id, -32601, "Method not found");
-  if (!isObject(params) || typeof params.protocolVersion !== "number" ||
+  if (!isAcpObject(params) || typeof params.protocolVersion !== "number" ||
       !Number.isSafeInteger(params.protocolVersion) || params.protocolVersion < 1 ||
-      (params.clientCapabilities !== undefined && !isObject(params.clientCapabilities))) {
+      !validClientInfo(params.clientInfo) || !validClientCapabilities(params.clientCapabilities)) {
     return failure(id, -32602, "Invalid params");
   }
 
