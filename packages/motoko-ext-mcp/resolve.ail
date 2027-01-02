@@ -21,24 +21,34 @@ func mapping_matches(raw_norm: string, m: McpToolMapping) -> bool {
   normalize(m.canonical) == raw_norm || alias_matches(raw_norm, m.aliases)
 }
 
+export type ToolResolution = Unmapped | UniqueMapping(McpToolMapping) | AmbiguousMapping
+
 -- Count matches per mapping, so an alias repeating its own canonical name
 -- is harmless. A second matching mapping makes the route ambiguous.
-func resolve_rec(raw_norm: string, mappings: [McpToolMapping], found: Option[McpToolMapping]) -> Option[McpToolMapping] {
+func resolve_rec(raw_norm: string, mappings: [McpToolMapping], found: ToolResolution) -> ToolResolution {
   match mappings {
     [] => found,
     m :: rest =>
       if mapping_matches(raw_norm, m) then
         match found {
-          Some(_) => None,
-          None => resolve_rec(raw_norm, rest, Some(m))
+          Unmapped => resolve_rec(raw_norm, rest, UniqueMapping(m)),
+          _ => AmbiguousMapping
         }
       else resolve_rec(raw_norm, rest, found)
   }
 }
 
-export func resolve_tool(raw: string, mappings: [McpToolMapping]) -> Option[McpToolMapping] {
+export func resolve_route(raw: string, mappings: [McpToolMapping]) -> ToolResolution {
   let raw_norm = normalize(raw);
-  if raw_norm == "" then None else resolve_rec(raw_norm, mappings, None)
+  if raw_norm == "" then Unmapped else resolve_rec(raw_norm, mappings, Unmapped)
+}
+
+-- Preserve the lookup API for callers that only need a unique match.
+export func resolve_tool(raw: string, mappings: [McpToolMapping]) -> Option[McpToolMapping] {
+  match resolve_route(raw, mappings) {
+    UniqueMapping(m) => Some(m),
+    _ => None
+  }
 }
 
 export func all_tool_names(mappings: [McpToolMapping]) -> [string] {
