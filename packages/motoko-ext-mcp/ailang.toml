@@ -18,6 +18,7 @@ modules = [
   "sunholo/motoko_ext_mcp/register",
   "sunholo/motoko_ext_mcp/mcp",
   "sunholo/motoko_ext_mcp/exec",
+  "sunholo/motoko_ext_mcp/provider",
   "sunholo/motoko_ext_mcp/resolve",
   "sunholo/motoko_ext_mcp/compress",
   "sunholo/motoko_ext_mcp/types",

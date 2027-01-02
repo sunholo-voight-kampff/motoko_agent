@@ -1,0 +1,55 @@
+module sunholo/motoko_ext_mcp/provider
+
+import std/json (jo, kv, jb)
+import std/option (Option, Some, None)
+import pkg/sunholo/motoko_ext_abi/types (
+  ToolCallEnvelope, ToolHandleDecision, ToolResultEnvelope, Handled, Delegate
+)
+import pkg/sunholo/motoko_ext_mcp/types (McpServerConfig, McpToolMapping)
+import pkg/sunholo/motoko_ext_mcp/resolve (resolve_tool)
+import pkg/sunholo/motoko_ext_mcp/exec (run_mcp_tool)
+
+-- Delegate permits other providers and ultimately native dispatch. Once a
+-- mapping owns the call, a missing shell or Node runtime must end the call.
+pure func mapped_result(id: string, canonical: string, result: Option[ToolResultEnvelope]) -> ToolHandleDecision {
+  match result {
+    Some(r) => Handled(r),
+    None => Handled({
+      tool_call_id: id,
+      tool: canonical,
+      stdout: "",
+      stderr: "MCP bridge could not start. Check that bash and node are available.",
+      exit_code: 127,
+      metadata: jo([kv("error", jb(true))])
+    })
+  }
+}
+
+export func dispatch_mapped_tool(cfg: McpServerConfig, mappings: [McpToolMapping], workdir: string, call: ToolCallEnvelope) -> ToolHandleDecision ! {Process, FS} {
+  match resolve_tool(call.tool, mappings) {
+    None => Delegate,
+    Some(m) => mapped_result(call.id, m.canonical,
+      run_mcp_tool(call.id, m.canonical, workdir, cfg, m.mcp_name, call.arguments))
+  }
+}
+
+pure func missing_runtime_ends_mapped_call() -> bool
+  tests [((), true)]
+  {
+    match mapped_result("call-1", "WorldRead", None) {
+      Delegate => false,
+      Handled(r) => r.tool_call_id == "call-1" && r.tool == "WorldRead"
+        && r.exit_code == 127 && r.stdout == "" && r.stderr != ""
+    }
+  }
+
+pure func bridge_result_is_preserved(code: int) -> bool
+  tests [(0, true), (1, true)]
+  {
+    let result = {tool_call_id: "call-2", tool: "WorldRead", stdout: "output",
+                  stderr: "diagnostic", exit_code: code, metadata: jo([])};
+    match mapped_result("call-2", "WorldRead", Some(result)) {
+      Delegate => false,
+      Handled(r) => r.exit_code == code && r.stdout == "output" && r.stderr == "diagnostic"
+    }
+  }
