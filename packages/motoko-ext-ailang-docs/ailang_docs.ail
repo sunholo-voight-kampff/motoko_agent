@@ -5,12 +5,11 @@ import std/fs (fileExists)
 import std/json (Json, jo, kv, jb, jint, getBool, getInt)
 
 import pkg/sunholo/motoko_ext_abi/types (
-  ToolHandleOutcome, ProviderCtx, ToolHandleDecision, ToolCallEnvelope, ToolSchema
+  ToolHandleOutcome, ProviderCtx, ToolCallEnvelope, ToolSchema
 )
 import pkg/sunholo/motoko_ext_mcp/types (McpServerConfig, McpToolMapping)
-import pkg/sunholo/motoko_ext_mcp/exec (run_mcp_tool)
-import pkg/sunholo/motoko_ext_mcp/resolve (resolve_tool, all_tool_names)
-import pkg/sunholo/motoko_ext_ailang_docs/types (mcp_config, tool_mappings, tool_schemas)
+import pkg/sunholo/motoko_ext_mcp/provider (dispatch_mapped_tool)
+import pkg/sunholo/motoko_ext_ailang_docs/types (mcp_config, tool_schemas)
 
 -- Workdir gate: only register tools when the workdir is plausibly an
 -- AILANG project. Cheap heuristic — check for ailang.toml at the root.
@@ -23,15 +22,9 @@ export func workdir_is_ailang_project(workdir: string) -> bool ! {FS} {
   fileExists("${workdir}/ailang.toml")
 }
 
-export func on_tool_handle(cfg: McpServerConfig, mappings: [McpToolMapping], ctx: ProviderCtx, call: ToolCallEnvelope) -> ToolHandleOutcome ! {Process, FS, Rand}  { { decision: {
-  match resolve_tool(call.tool, mappings) {
-    Some(m) => match run_mcp_tool(call.id, m.canonical, ctx.workdir, cfg, m.mcp_name, call.arguments) {
-      Some(result) => Handled(result),
-      None => Delegate
-    },
-    None => Delegate
-  }
-}, next_state: ctx.world } }
+export func on_tool_handle(cfg: McpServerConfig, mappings: [McpToolMapping], ctx: ProviderCtx, call: ToolCallEnvelope) -> ToolHandleOutcome ! {Process, FS, Rand} {
+  { decision: dispatch_mapped_tool(cfg, mappings, ctx.workdir, call), next_state: ctx.world }
+}
 
 -- ABI 8.0 (031 ADR-001 D2, Amendment 3): THE CONFIGURATION CHANNEL. What
 -- registration decided and read is disclosed as `config` and read back from

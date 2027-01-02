@@ -9,10 +9,8 @@ export func tool_filter() -> [string] {
 -- Tool aliases. ADVERTISED to the model via all_tool_names(). MUST match
 -- Anthropic's Bedrock pattern ^[a-zA-Z0-9_-]{1,128}$ — no dots. The
 -- 6 dotted aliases (exa.search/exa_search.search/exa.fetch/etc) were
--- dropped in motoko v0.18.1 because Bedrock rejects them. resolve_tool()
--- still accepts the dotted forms as INPUT — in case a model generated
--- them — so the resolver is unchanged. Only the OUTPUT (advertised) list
--- needs Bedrock-compat names.
+-- dropped in motoko v0.18.1 because Bedrock rejects them. Dispatch and
+-- advertisement both use this list.
 export func tool_mappings() -> [McpToolMapping] {
   [
     {

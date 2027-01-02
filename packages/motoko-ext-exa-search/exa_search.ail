@@ -5,12 +5,12 @@ import std/json (Json, jo, kv, js, jint, getInt, getString)
 
 import pkg/sunholo/motoko_ext_abi/types (PreStepOutcome, ToolHandleOutcome, ResponseInterceptOutcome, FinalizeOutcome, 
   PureCtx, ProviderCtx, Capability, DescribeTools, PromptShaper, BudgetShaper, Compactor, ToolPolicy, ToolProvider, ResponseInterceptor, SolverJudge, PromptPatch, BudgetPlan, BudgetPatch,
-  ToolPolicyDecision, ToolHandleDecision, ResponseInterceptDecision, FinalizeDecision,
+  ToolPolicyDecision, ResponseInterceptDecision, FinalizeDecision,
   PassThrough, PreStepDecision, Msg,
   ToolCallEnvelope
 )
 import pkg/sunholo/motoko_ext_mcp/types (McpServerConfig, McpToolMapping)
-import pkg/sunholo/motoko_ext_mcp/exec (run_mcp_tool)
+import pkg/sunholo/motoko_ext_mcp/provider (dispatch_mapped_tool)
 import pkg/sunholo/motoko_ext_mcp/resolve (resolve_tool, all_tool_names)
 import pkg/sunholo/motoko_ext_exa_search/types (mcp_config, tool_mappings)
 import pkg/sunholo/motoko_ext_exa_search/prompts (load_agent_prompt, build_prompt_patch)
@@ -23,15 +23,9 @@ export func on_build_system_prompt(cached_prompt: string, _ctx: PureCtx) -> Prom
   build_prompt_patch(cached_prompt)
 }
 
-export func on_tool_handle(cfg: McpServerConfig, mappings: [McpToolMapping], ctx: ProviderCtx, call: ToolCallEnvelope) -> ToolHandleOutcome ! {Process, FS, Rand}  { { decision: {
-  match resolve_tool(call.tool, mappings) {
-    Some(m) => match run_mcp_tool(call.id, m.canonical, ctx.workdir, cfg, m.mcp_name, call.arguments) {
-      Some(result) => Handled(result),
-      None => Delegate
-    },
-    None => Delegate
-  }
-}, next_state: ctx.world } }
+export func on_tool_handle(cfg: McpServerConfig, mappings: [McpToolMapping], ctx: ProviderCtx, call: ToolCallEnvelope) -> ToolHandleOutcome ! {Process, FS, Rand} {
+  { decision: dispatch_mapped_tool(cfg, mappings, ctx.workdir, call), next_state: ctx.world }
+}
 
 -- THE CONFIGURATION CHANNEL (ABI 8.0, 031 ADR-001 D2 and Amendment 3).
 -- `register` reads the timeouts from the environment and the agent prompt from
@@ -86,19 +80,19 @@ func mappings_define_expected_canonicals() -> bool
   tests [((), true)]
   {
     let names = all_tool_names(tool_mappings());
-    list_len(names) == 12
+    list_len(names) == 6
       && first_or_empty(names) == "ExaSearch"
       && eq_string_list(names, [
-        "ExaSearch", "exa_search", "exa.search", "exa_search.search",
-        "ExaFetch", "exa_fetch", "exa.fetch", "exa_search.fetch",
-        "ExaCrawl", "exa_crawl", "exa.crawl", "exa_search.crawl"
+        "ExaSearch", "exa_search",
+        "ExaFetch", "exa_fetch",
+        "ExaCrawl", "exa_crawl"
       ])
   }
 
 func alias_resolves_to_mcp_tool() -> bool
   tests [((), true)]
   {
-    match resolve_tool("exa.fetch", tool_mappings()) {
+    match resolve_tool("exa_fetch", tool_mappings()) {
       Some(m) => m.canonical == "ExaFetch" && m.mcp_name == "web_fetch_exa",
       None => false
     }
