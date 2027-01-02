@@ -18,6 +18,7 @@
 //   WORKDIR   — working directory mounted in the environment server (default: cwd)
 //   SYSTEM_MD — path to a SYSTEM.md file whose content replaces the built-in system prompt
 import * as fs from "fs";
+import { serveAcp } from "./acp.js";
 import * as path from "path";
 import { systemPromptForWorkspace, materializeSystemPromptArg } from "./system-prompt.js";
 import { execFileSync, execSync } from "child_process";
@@ -647,6 +648,7 @@ class JsonlLogger {
 
 // M-MOTOKO-EVAL-HARNESS-HARDENING M2b + M2c (gaps #7, #8): parse motoko-
 // specific CLI flags before treating argv[2] as task text.
+//   --acp            — standalone ACP stdio handshake
 //   --headless       — force MOTOKO_HEADLESS=1 (more discoverable than env var)
 //   --oneshot        — interactive one-shot: TTY display, exit after the first task's `done`
 //   --park-exits     — TTY only: a run's first park ends the child; the session waits for the
@@ -657,6 +659,7 @@ class JsonlLogger {
 // still work for the task text. Unknown flags pass through to the task text
 // (so "motoko --whatever ..." doesn't break).
 function parseMotokoFlags(): {
+  acp: boolean;
   headless: boolean;
   oneshot: boolean;
   parkExits: boolean;
@@ -665,17 +668,20 @@ function parseMotokoFlags(): {
   systemPrompt: string | null;
 } {
   const flags: {
+    acp: boolean;
     headless: boolean;
     oneshot: boolean;
     parkExits: boolean;
     answerFile: string | null;
     printVersion: boolean;
     systemPrompt: string | null;
-  } = { headless: false, oneshot: false, parkExits: false, answerFile: null, printVersion: false, systemPrompt: null };
+  } = { acp: false, headless: false, oneshot: false, parkExits: false, answerFile: null, printVersion: false, systemPrompt: null };
   const remaining: string[] = [process.argv[0], process.argv[1]];
   for (let i = 2; i < process.argv.length; i++) {
     const arg = process.argv[i];
-    if (arg === "--headless") {
+    if (arg === "--acp") {
+      flags.acp = true;
+    } else if (arg === "--headless") {
       flags.headless = true;
     } else if (arg === "--oneshot") {
       // ADR-002 D1.3. `--headless` is the plain/JSONL one-shot and already exits on `done`; this is
@@ -738,7 +744,13 @@ function printVersionInfo(pkgVersion: string, projectRoot: string): void {
 }
 
 async function main(): Promise<void> {
+  const argc = process.argv.length;
   const motokoFlags = parseMotokoFlags();
+  // Reserve stdout for the protocol before terminal, profile or runtime setup.
+  if (motokoFlags.acp) {
+    if (argc !== 3) throw new Error("--acp must be used alone");
+    return serveAcp();
+  }
   if (motokoFlags.headless) {
     process.env.MOTOKO_HEADLESS = "1";
   }

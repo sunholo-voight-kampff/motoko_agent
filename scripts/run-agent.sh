@@ -86,6 +86,9 @@ ensure_registry_cache() {
 # The task workspace (where solution.{ail,py} lives) is decoupled via the
 # WORKDIR env var — motoko reads/writes WORKDIR for task I/O, never CWD.
 cd "$PROJECT_ROOT"
-ensure_registry_cache
+# The ACP handshake uses no AILANG packages and must work offline.
+if [[ "${1:-}" != "--acp" ]]; then
+  ensure_registry_cache
+fi
 
 exec bun "$ENTRY" "$@"
