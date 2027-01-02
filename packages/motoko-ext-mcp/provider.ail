@@ -1,5 +1,6 @@
 module sunholo/motoko_ext_mcp/provider
 
+import std/string (startsWith)
 import std/json (jo, kv, jb)
 import std/option (Option, Some, None)
 import pkg/sunholo/motoko_ext_abi/types (
@@ -27,19 +28,28 @@ pure func mapped_result(id: string, canonical: string, result: Option[ToolResult
 
 type DispatchPlan = Invoke(McpToolMapping) | ReturnDecision(ToolHandleDecision)
 
+pure func blocked_plan(call: ToolCallEnvelope, reason: string) -> DispatchPlan {
+  ReturnDecision(Handled({
+    tool_call_id: call.id,
+    tool: call.tool,
+    stdout: "",
+    stderr: reason,
+    exit_code: 1,
+    metadata: jo([kv("error", jb(true))])
+  }))
+}
+
 -- Only a genuine miss may fall through to another provider or native dispatch.
 pure func plan_dispatch(call: ToolCallEnvelope, mappings: [McpToolMapping]) -> DispatchPlan {
   match resolve_route(call.tool, mappings) {
     Unmapped => ReturnDecision(Delegate),
-    UniqueMapping(m) => Invoke(m),
-    AmbiguousMapping => ReturnDecision(Handled({
-      tool_call_id: call.id,
-      tool: call.tool,
-      stdout: "",
-      stderr: "Ambiguous MCP tool mapping.",
-      exit_code: 1,
-      metadata: jo([kv("error", jb(true))])
-    }))
+    AmbiguousMapping => blocked_plan(call, "Ambiguous MCP tool mapping."),
+    -- The bridge scans all of argv for options, including the value of
+    -- --tool. Reserve its option prefix on the resolved wire name.
+    UniqueMapping(m) =>
+      if startsWith(m.mcp_name, "--") then
+        blocked_plan(call, "MCP tool name conflicts with bridge options.")
+      else Invoke(m)
   }
 }
 
@@ -93,6 +103,28 @@ pure func dispatch_plan_for_tool(name: string) -> string
       ReturnDecision(Handled(r)) =>
         if r.tool_call_id == call.id && r.tool == name && r.exit_code == 1
           && r.stdout == "" && r.stderr == "Ambiguous MCP tool mapping."
+        then "blocked" else "unexpected result"
+    }
+  }
+
+pure func mapped_wire_name_plan(wire: string) -> string
+  tests [
+    ("--dry-run", "blocked"),
+    ("--method", "blocked"),
+    ("--auth-env-var", "blocked"),
+    ("--tools", "blocked"),
+    ("world--read", "world--read"),
+    ("-read", "-read")
+  ]
+  {
+    let mapping = {canonical: "WorldRead", mcp_name: wire, aliases: ["read"]};
+    let call = {id: "call-4", tool: "READ", arguments: jo([])};
+    match plan_dispatch(call, [mapping]) {
+      Invoke(m) => m.mcp_name,
+      ReturnDecision(Delegate) => "delegate",
+      ReturnDecision(Handled(r)) =>
+        if r.tool_call_id == call.id && r.tool == call.tool && r.exit_code == 1
+          && r.stdout == "" && r.stderr == "MCP tool name conflicts with bridge options."
         then "blocked" else "unexpected result"
     }
   }
